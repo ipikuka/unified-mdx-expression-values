@@ -1,0 +1,92 @@
+{
+  "name": "unified-mdx-expression-values",
+  "version": "1.0.0",
+  "description": "Unified plugin wrapper that exposes the values of MDX expressions to the wrapped remark or rehype plugin, and restores the expressions afterwards",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "rimraf dist && tsc --build tsconfig.build.json && tsd && type-coverage",
+    "format": "npm run prettier && npm run lint",
+    "prettier": "prettier --write .",
+    "lint": "eslint .",
+    "test": "node --test tests/*.spec.js",
+    "test-coverage": "c8 --100 --reporter lcov --reporter text npm run test",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run format && npm run test-coverage"
+  },
+  "files": [
+    "dist/",
+    "LICENSE",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ipikuka/unified-mdx-expression-values.git"
+  },
+  "keywords": [
+    "unified",
+    "remark",
+    "rehype",
+    "mdx",
+    "mdast",
+    "hast",
+    "unist",
+    "mdx expression",
+    "expression",
+    "plugin",
+    "wrapper",
+    "heading",
+    "slug",
+    "toc",
+    "next-mdx-remote-client"
+  ],
+  "author": "ipikuka <talatkuyuk@gmail.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/ipikuka/unified-mdx-expression-values#readme",
+  "bugs": {
+    "url": "https://github.com/ipikuka/unified-mdx-expression-values/issues"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/estree": "^1.0.11",
+    "@types/hast": "^3.0.5",
+    "@types/mdast": "^4.0.4",
+    "@types/node": "^26.6.11",
+    "c8": "^12.0.0",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-prettier": "^5.5.7",
+    "globals": "^17.15.0",
+    "mdast-util-to-string": "^4.0.0",
+    "prettier": "^3.10.1",
+    "rehype-flexible-slug": "^1.0.0",
+    "rehype-flexible-toc": "^1.0.1",
+    "remark-mdx": "^3.1.1",
+    "remark-parse": "^11.0.0",
+    "remark-rehype": "^11.1.2",
+    "rimraf": "^6.1.4",
+    "tsd": "^0.33.0",
+    "type-coverage": "^2.31.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "dependencies": {
+    "@types/unist": "^3.0.3",
+    "unified": "^11.0.5",
+    "vfile": "^6.0.3"
+  },
+  "typeCoverage": {
+    "atLeast": 100,
+    "detail": true,
+    "strict": true
+  },
+  "sideEffects": false
+}
