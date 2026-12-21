@@ -1,6 +1,6 @@
 {
   "name": "unified-mdx-expression-values",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Unified plugin wrapper that exposes the values of MDX expressions to the wrapped remark or rehype plugin, and restores the expressions afterwards",
   "type": "module",
   "main": "./dist/index.js",
