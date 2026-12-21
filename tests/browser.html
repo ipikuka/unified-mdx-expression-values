@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>unified-mdx-expression-values browser smoke test</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "unified-mdx-expression-values": "../dist/index.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <pre id="result">Running browser smoke test...</pre>
+    <script type="module">
+      import { withExpressionValues } from "unified-mdx-expression-values";
+
+      const result = document.querySelector("#result");
+      const assert = (condition, message) => {
+        if (!condition) throw new Error(message);
+      };
+      const identifier = (name) => ({ type: "Identifier", name });
+      // `{frontmatter.title}`, with the estree data that the MDX parser attaches.
+      const expression = () => ({
+        type: "mdxTextExpression",
+        value: "frontmatter.title",
+        data: {
+          estree: {
+            type: "Program",
+            sourceType: "module",
+            body: [
+              {
+                type: "ExpressionStatement",
+                expression: {
+                  type: "MemberExpression",
+                  object: identifier("frontmatter"),
+                  property: identifier("title"),
+                  computed: false,
+                  optional: false,
+                },
+              },
+            ],
+          },
+        },
+      });
+      const getContext = () => ({ frontmatter: { title: "Getting Started" } });
+
+      try {
+        const original = expression();
+        const heading = {
+          type: "element",
+          tagName: "h2",
+          properties: {},
+          children: [original],
+        };
+        const tree = { type: "root", children: [heading] };
+
+        const seen = [];
+        const rehypeHeadingText = () => async (tree) => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          for (const node of tree.children) seen.push(node.children[0].value);
+        };
+
+        const transformer = withExpressionValues(rehypeHeadingText, getContext).call(undefined);
+        await transformer(tree, undefined, () => undefined);
+
+        assert(seen[0] === "Getting Started", "the wrapped plugin reads the value");
+        assert(heading.children[0] === original, "the expression is restored");
+
+        const copies = withExpressionValues(
+          () => (tree) => {
+            tree.children.push(structuredClone(tree.children[0]));
+          },
+          getContext,
+        ).call(undefined);
+        copies(tree, undefined, () => undefined);
+        assert(
+          tree.children[1].children[0].type === "mdxTextExpression",
+          "copies are restored",
+        );
+
+        result.dataset.status = "passed";
+        result.textContent = "PASS: native ESM, async plugin, restore and copies";
+      } catch (error) {
+        result.dataset.status = "failed";
+        result.textContent = String(error);
+        throw error;
+      }
+    </script>
+  </body>
+</html>
