@@ -120,22 +120,18 @@ The wrapped plugin takes the same options as before, so a plugin with options go
 ```js
 import {compile} from '@mdx-js/mdx'
 import rehypeFlexibleSlug from 'rehype-flexible-slug'
-import rehypeFlexibleToc from 'rehype-flexible-toc'
 import {withExpressionValues} from 'unified-mdx-expression-values'
 
 const getContext = () => ({props: {version: '2.4.0'}})
 
 const file = await compile('## What is new in {props.version}', {
-  rehypePlugins: [
-    [withExpressionValues(rehypeFlexibleSlug, getContext), {prefix: 'doc-'}],
-    withExpressionValues(rehypeFlexibleToc, getContext)
-  ]
+  rehypePlugins: [[withExpressionValues(rehypeFlexibleSlug, getContext), {prefix: 'doc-'}]]
 })
 ```
 
-The heading gets the ID `doc-what-is-new-in-240`, and `file.data.toc` gets the item `{value: 'What is new in 2.4.0', href: '#doc-what-is-new-in-240', ...}`. The compiled page still renders `{props.version}` at run time, with the props it gets.
+The heading gets the ID `doc-what-is-new-in-240`. The compiled page still renders `{props.version}` at run time, with the props it gets.
 
-Wrap each plugin that needs the values separately. Each wrapper puts the expressions back when its plugin finishes, so the plugins between them see the expressions.
+When several plugins need the values, wrap each of them separately. Each wrapper puts the expressions back when its plugin finishes, so the plugins between them see the expressions.
 
 ## How it works
 
@@ -198,7 +194,6 @@ To find the value of an expression, the wrapper needs the values that its docume
 ```js
 import {evaluate, getSourceContext} from 'next-mdx-remote-client/rsc'
 import rehypeFlexibleSlug from 'rehype-flexible-slug'
-import rehypeFlexibleToc from 'rehype-flexible-toc'
 import {withExpressionValues} from 'unified-mdx-expression-values'
 
 const source = `---
@@ -210,23 +205,19 @@ title: Getting Started
 ## What is new in {version}
 `
 
-const {content, scope} = await evaluate({
+const {content} = await evaluate({
   source,
   options: {
     parseFrontmatter: true,
     scope: {version: '2.4.0'},
-    vfileDataIntoScope: 'toc',
     mdxOptions: {
-      rehypePlugins: [
-        withExpressionValues(rehypeFlexibleSlug, getSourceContext),
-        withExpressionValues(rehypeFlexibleToc, getSourceContext)
-      ]
+      rehypePlugins: [withExpressionValues(rehypeFlexibleSlug, getSourceContext)]
     }
   }
 })
 ```
 
-The headings get the IDs `getting-started` and `what-is-new-in-240`, and `scope.toc` has their values, ready for a table of contents next to `content`.
+The headings get the IDs `getting-started` and `what-is-new-in-240`.
 
 Why it is easier with `next-mdx-remote-client`:
 
@@ -257,7 +248,6 @@ Parse the frontmatter with [`vfile-matter`][vfile-matter], pass it with the othe
 import {evaluate} from '@mdx-js/mdx'
 import * as runtime from 'react/jsx-runtime'
 import rehypeFlexibleSlug from 'rehype-flexible-slug'
-import rehypeFlexibleToc from 'rehype-flexible-toc'
 import {VFile} from 'vfile'
 import {matter} from 'vfile-matter'
 import {withExpressionValues} from 'unified-mdx-expression-values'
@@ -277,43 +267,46 @@ const getContext = () => ({props})
 
 const {default: Content} = await evaluate(file, {
   ...runtime,
-  rehypePlugins: [
-    withExpressionValues(rehypeFlexibleSlug, getContext),
-    withExpressionValues(rehypeFlexibleToc, getContext)
-  ]
+  rehypePlugins: [withExpressionValues(rehypeFlexibleSlug, getContext)]
 })
 
 // Render <Content {...props} />
 ```
 
-The headings get the IDs `getting-started` and `what-is-new-in-240`, and `file.data.toc` has their values.
+The headings get the IDs `getting-started` and `what-is-new-in-240`.
 
 With `remark-mdx-frontmatter`, the document declares `export const frontmatter`, so `{frontmatter.title}` does not get a value from `getContext`. Pass the frontmatter as props and write `{props.frontmatter.title}`, as above.
 
 ### @next/mdx
 
-`@next/mdx` compiles the MDX files when the application is built, so the props must be known then. Set it up as in the [Next.js MDX guide][next-mdx], and keep the props in a module that the page and the plugin both import:
+`@next/mdx` has two constraints that shape the setup:
 
-```js
-// lib/release-props.mjs
-export const releaseProps = {version: '2.4.0'}
-```
+1. **The values must be known at build time.** `@next/mdx` compiles the MDX files when the application is built, so the plugins run then, while the props arrive only when the page renders. `getContext` returns fixed values, and the page passes the same values as props.
+2. **Turbopack accepts only serializable options.** Turbopack passes the options of `@next/mdx` to its loader as plain data, so a plugin cannot be given as a function: the build stops with an error that the loader *does not have serializable options*. A plugin is given as the path of its module instead, and the path must be absolute, because the loader resolves a relative path from the folder of each MDX file. Webpack has no such limit.
+
+So, for Turbopack, put the wrapped plugin in a module of its own:
 
 ```js
 // lib/rehype-slug-with-values.mjs
 import rehypeFlexibleSlug from 'rehype-flexible-slug'
 import {withExpressionValues} from 'unified-mdx-expression-values'
-import {releaseProps} from './release-props.mjs'
 
-export default withExpressionValues(rehypeFlexibleSlug, () => ({props: releaseProps}))
+export default withExpressionValues(rehypeFlexibleSlug, () => ({props: {version: '2.4.0'}}))
 ```
 
-With Turbopack, the options of `@next/mdx` must be serializable, so a plugin is given as the path of its module, not as a function. Give the absolute path of the wrapped plugin's module:
+#### With Turbopack
+
+Next.js builds with Turbopack by default. Give the absolute path of the module, with the options of the wrapped plugin:
 
 ```js
 // next.config.mjs
 import {fileURLToPath} from 'node:url'
 import createMDX from '@next/mdx'
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  pageExtensions: ['js', 'jsx', 'md', 'mdx', 'ts', 'tsx']
+}
 
 const withMDX = createMDX({
   options: {
@@ -326,22 +319,39 @@ const withMDX = createMDX({
   }
 })
 
-export default withMDX({pageExtensions: ['js', 'jsx', 'md', 'mdx', 'ts', 'tsx']})
+export default withMDX(nextConfig)
 ```
 
-With Webpack, you can also import the wrapped plugin in `next.config.mjs` and pass it directly. Then render the document with the same props:
+#### With Webpack
 
-```jsx
-// app/release/page.jsx
-import Release from '../../content/release.mdx'
-import {releaseProps} from '../../lib/release-props.mjs'
+With `next build --webpack` and `next dev --webpack`, the wrapped plugin can be passed directly, so no separate module is needed:
 
-export default function Page() {
-  return <Release {...releaseProps} />
+```js
+// next.config.mjs
+import createMDX from '@next/mdx'
+import rehypeFlexibleSlug from 'rehype-flexible-slug'
+import {withExpressionValues} from 'unified-mdx-expression-values'
+
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  pageExtensions: ['js', 'jsx', 'md', 'mdx', 'ts', 'tsx']
 }
+
+const withMDX = createMDX({
+  options: {
+    rehypePlugins: [
+      [
+        withExpressionValues(rehypeFlexibleSlug, () => ({props: {version: '2.4.0'}})),
+        {prefix: 'doc-'}
+      ]
+    ]
+  }
+})
+
+export default withMDX(nextConfig)
 ```
 
-For `## What is new in {props.version}` in `content/release.mdx`, the page renders `<h2 id="doc-what-is-new-in-240">`.
+Install `@next/mdx` and add the `mdx-components` file as in the [Next.js MDX guide][next-mdx]. In both cases, render the document with the same values as props. For `## What is new in {props.version}` in `release.mdx`, `<Release version="2.4.0" />` renders `<h2 id="doc-what-is-new-in-240">`.
 
 ### next-mdx-remote
 
