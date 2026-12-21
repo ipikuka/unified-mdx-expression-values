@@ -41,6 +41,8 @@ The page shows `Getting Started` and `What is new in 2.4.0`, but remark and rehy
 
 It works best with [`next-mdx-remote-client`][nmrc], which provides that function, [`getSourceContext`](#with-next-mdx-remote-client), ready to use: it knows the frontmatter and the scope of each document, imported documents included.
 
+It also works with [`@mdx-js/mdx`][mdx-js], [`@next/mdx`][next-mdx] and [`next-mdx-remote`][next-mdx-remote], where you write that function yourself. See [With other MDX integrations](#with-other-mdx-integrations).
+
 ## Install
 
 This package is [ESM only][esm]. In Node.js (version 20+), install with [npm][]:
@@ -121,9 +123,9 @@ import rehypeFlexibleSlug from 'rehype-flexible-slug'
 import rehypeFlexibleToc from 'rehype-flexible-toc'
 import {withExpressionValues} from 'unified-mdx-expression-values'
 
-const getContext = () => ({version: '2.4.0'})
+const getContext = () => ({props: {version: '2.4.0'}})
 
-const file = await compile('## What is new in {version}', {
+const file = await compile('## What is new in {props.version}', {
   rehypePlugins: [
     [withExpressionValues(rehypeFlexibleSlug, getContext), {prefix: 'doc-'}],
     withExpressionValues(rehypeFlexibleToc, getContext)
@@ -131,7 +133,7 @@ const file = await compile('## What is new in {version}', {
 })
 ```
 
-The heading gets the ID `doc-what-is-new-in-240`, and `file.data.toc` gets the item `{value: 'What is new in 2.4.0', href: '#doc-what-is-new-in-240', ...}`. The compiled page still renders `{version}` at run time.
+The heading gets the ID `doc-what-is-new-in-240`, and `file.data.toc` gets the item `{value: 'What is new in 2.4.0', href: '#doc-what-is-new-in-240', ...}`. The compiled page still renders `{props.version}` at run time, with the props it gets.
 
 Wrap each plugin that needs the values separately. Each wrapper puts the expressions back when its plugin finishes, so the plugins between them see the expressions.
 
@@ -174,6 +176,7 @@ The wrapper does not run the code of an expression. It reads the syntax tree tha
 | ------ | ------- |
 | Names in the values that `getContext` returns | `{version}` |
 | Members, also computed and optional | `{frontmatter.title}`, `{authors[0]}`, `{meta?.subtitle}` |
+| `props` and its members, when `getContext` returns a `props` value | `{props.version}`, `{props.frontmatter.title}`, `{props.authors?.[0]}` |
 | String and number literals | `{"text"}`, `{42}` |
 | Template literals | `` {`v${version}`} `` |
 | `+` with strings and numbers | `{name + " " + version}` |
@@ -182,7 +185,7 @@ The wrapper does not run the code of an expression. It reads the syntax tree tha
 
 The result is used only when it is a string or a finite number, the values that React renders as text. Booleans, `null` and `undefined` render nothing, so they are not used.
 
-Everything else leaves the expression as it is, without an error: unknown names, other function calls such as `{Date.now()}`, `props` such as `{props.title}`, and comments. The wrapped plugin then sees the expression as it would without the wrapper.
+Everything else leaves the expression as it is, without an error: unknown names, `props` when `getContext` returns no `props` value, other function calls such as `{Date.now()}`, and comments. The wrapped plugin then sees the expression as it would without the wrapper.
 
 A name that the document declares itself, with `import`, `export const`, `export function` or `export class`, does not get its value from `getContext`, because at run time the declaration wins.
 
@@ -240,6 +243,110 @@ npm install next-mdx-remote-client@beta
 
 See the [`next-mdx-remote-client` documentation][nmrc] for imported documents, and for combining the wrapper with its composed AST, for example a TOC over the article and its imported documents with `operateOnlyInComposedAst(withExpressionValues(rehypeFlexibleToc, getSourceContext))`.
 
+## With other MDX integrations
+
+The wrapper works with any MDX pipeline that parses with `remark-mdx`. There, you write `getContext` yourself, and it returns the values that the expressions see.
+
+In [`@mdx-js/mdx`][mdx-js] and [`@next/mdx`][next-mdx], a document gets its values through `props`, so its expressions read `{props.version}` and `{props.frontmatter.title}`. Then `getContext` returns them under the name `props`: the same object that you pass to the component as props. The values must be known when the document is compiled.
+
+### @mdx-js/mdx
+
+Parse the frontmatter with [`vfile-matter`][vfile-matter], pass it with the other values as props, and return the same props from `getContext`:
+
+```js
+import {evaluate} from '@mdx-js/mdx'
+import * as runtime from 'react/jsx-runtime'
+import rehypeFlexibleSlug from 'rehype-flexible-slug'
+import rehypeFlexibleToc from 'rehype-flexible-toc'
+import {VFile} from 'vfile'
+import {matter} from 'vfile-matter'
+import {withExpressionValues} from 'unified-mdx-expression-values'
+
+const file = new VFile(`---
+title: Getting Started
+---
+
+## {props.frontmatter.title}
+
+## What is new in {props.version}
+`)
+matter(file, {strip: true})
+
+const props = {frontmatter: file.data.matter, version: '2.4.0'}
+const getContext = () => ({props})
+
+const {default: Content} = await evaluate(file, {
+  ...runtime,
+  rehypePlugins: [
+    withExpressionValues(rehypeFlexibleSlug, getContext),
+    withExpressionValues(rehypeFlexibleToc, getContext)
+  ]
+})
+
+// Render <Content {...props} />
+```
+
+The headings get the IDs `getting-started` and `what-is-new-in-240`, and `file.data.toc` has their values.
+
+With `remark-mdx-frontmatter`, the document declares `export const frontmatter`, so `{frontmatter.title}` does not get a value from `getContext`. Pass the frontmatter as props and write `{props.frontmatter.title}`, as above.
+
+### @next/mdx
+
+`@next/mdx` compiles the MDX files when the application is built, so the props must be known then. Set it up as in the [Next.js MDX guide][next-mdx], and keep the props in a module that the page and the plugin both import:
+
+```js
+// lib/release-props.mjs
+export const releaseProps = {version: '2.4.0'}
+```
+
+```js
+// lib/rehype-slug-with-values.mjs
+import rehypeFlexibleSlug from 'rehype-flexible-slug'
+import {withExpressionValues} from 'unified-mdx-expression-values'
+import {releaseProps} from './release-props.mjs'
+
+export default withExpressionValues(rehypeFlexibleSlug, () => ({props: releaseProps}))
+```
+
+With Turbopack, the options of `@next/mdx` must be serializable, so a plugin is given as the path of its module, not as a function. Give the absolute path of the wrapped plugin's module:
+
+```js
+// next.config.mjs
+import {fileURLToPath} from 'node:url'
+import createMDX from '@next/mdx'
+
+const withMDX = createMDX({
+  options: {
+    rehypePlugins: [
+      [
+        fileURLToPath(new URL('./lib/rehype-slug-with-values.mjs', import.meta.url)),
+        {prefix: 'doc-'}
+      ]
+    ]
+  }
+})
+
+export default withMDX({pageExtensions: ['js', 'jsx', 'md', 'mdx', 'ts', 'tsx']})
+```
+
+With Webpack, you can also import the wrapped plugin in `next.config.mjs` and pass it directly. Then render the document with the same props:
+
+```jsx
+// app/release/page.jsx
+import Release from '../../content/release.mdx'
+import {releaseProps} from '../../lib/release-props.mjs'
+
+export default function Page() {
+  return <Release {...releaseProps} />
+}
+```
+
+For `## What is new in {props.version}` in `content/release.mdx`, the page renders `<h2 id="doc-what-is-new-in-240">`.
+
+### next-mdx-remote
+
+[`next-mdx-remote`][next-mdx-remote] gives the scope and the frontmatter to the expressions as names, as `next-mdx-remote-client` does, so use the wrapper the same way, with a `getContext` that returns those values, such as `() => ({...scope, frontmatter})`.
+
 ## API
 
 This package exports the identifier [**`withExpressionValues`**][api-with-expression-values]. There is no default export.
@@ -263,15 +370,15 @@ Wraps a remark or rehype plugin. While the wrapped plugin runs, each inline MDX 
 
 A plugin that takes the same options as the wrapped plugin, and works on the same tree type.
 
-### `GetContext`
+### `getContext`
 
 ```ts
 type GetContext = (target: Node | VFile) => Readonly<Record<string, unknown>> | undefined
 ```
 
-For each expression, the wrapper calls `getContext` with the expression node. When it returns `undefined`, the wrapper calls it again with the file being compiled. When that also returns `undefined`, the expression is left as it is.
+A function that returns the values that the expressions of a node's document see, by name. For each expression, the wrapper calls `getContext` with the expression node. When it returns `undefined`, the wrapper calls it again with the file being compiled. When that also returns `undefined`, the expression is left as it is.
 
-A function that returns the same values for every node, such as `() => ({version: '2.4.0'})`, is enough for a single document. `getSourceContext` of `next-mdx-remote-client` has this signature.
+A function that returns the same values for every node, such as `() => ({version: '2.4.0'})`, is enough for a single document. For documents that read `props`, return them under that name, such as `() => ({props: {version: '2.4.0'}})`. `getSourceContext` of `next-mdx-remote-client` has this signature.
 
 ### `Options`
 
@@ -420,6 +527,9 @@ I also build low-level utilities and plugins for the Unified ecosystem that can 
 [rehype-flexible-slug]: https://github.com/ipikuka/rehype-flexible-slug
 [rehype-flexible-toc]: https://github.com/ipikuka/rehype-flexible-toc
 [mdx-js]: https://mdxjs.com/packages/mdx/
+[next-mdx]: https://nextjs.org/docs/app/guides/mdx
+[next-mdx-remote]: https://github.com/hashicorp/next-mdx-remote
+[vfile-matter]: https://github.com/vfile/vfile-matter
 [nmrc]: https://github.com/ipikuka/next-mdx-remote-client
 [mdast]: https://github.com/syntax-tree/mdast
 [hast]: https://github.com/syntax-tree/hast
