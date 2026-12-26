@@ -7,7 +7,7 @@ import type { VFile } from "vfile";
 import rehypeFlexibleSlug, { type FlexibleSlugOptions } from "rehype-flexible-slug";
 import rehypeFlexibleToc, { type FlexibleTocOptions } from "rehype-flexible-toc";
 import { withExpressionValues } from "unified-mdx-expression-values";
-import type { GetContext, Options } from "unified-mdx-expression-values";
+import type { GetContext, GetDeclarations, Options } from "unified-mdx-expression-values";
 
 declare const getContext: GetContext;
 declare const remarkPlugin: Plugin<[{ depth: number }], MdastRoot>;
@@ -24,7 +24,16 @@ expectAssignable<GetContext>(() => undefined);
 expectError<GetContext>(() => "2.4.0");
 expectError<GetContext>((target: MdastRoot) => ({ target }));
 
+// The same signature as getSourceDeclarations of next-mdx-remote-client.
+declare function getSourceDeclarations(
+  target: Node | VFile,
+): readonly (Node & { type: "mdxjsEsm"; value: string })[] | undefined;
+
+expectAssignable<GetDeclarations>(getSourceDeclarations);
+expectError<GetDeclarations>(() => ["name"]);
+
 expectAssignable<Options>({});
+expectAssignable<Options>({ getDeclarations: getSourceDeclarations });
 expectAssignable<Options>({ test: (node: Node) => node.type === "heading" });
 expectError<Options>({ test: "heading" });
 

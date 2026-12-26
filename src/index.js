@@ -16,12 +16,25 @@
  */
 
 /**
+ * @callback GetDeclarations
+ *   Returns the ESM nodes (`mdxjsEsm`) of a node's document in document order, for example
+ *   `getSourceDeclarations` of `next-mdx-remote-client`.
+ * @param {Node | VFile} target
+ *   An expression node, or the file being compiled when the node gives no result.
+ * @returns {readonly Node[] | undefined}
+ *   The nodes, or `undefined` when they are unknown.
+ */
+
+/**
  * @typedef {object} Options
  *   Configuration.
  * @property {((node: Node) => boolean) | undefined} [test]
  *   Selects the ancestors whose inline expressions get values. The wrapper calls it with mdast
  *   nodes in the remark stage and with hast nodes in the rehype stage. Default: headings, in
  *   both stages (`heading` in mdast, `h1` to `h6` in hast).
+ * @property {GetDeclarations | undefined} [getDeclarations]
+ *   Returns the imports and exports of a node's document. Needed only for a tree that does not
+ *   contain them, or that combines several documents. Default: the ones in the tree.
  */
 
 /**
@@ -58,6 +71,7 @@ const STRING_METHODS = new Set(["toUpperCase", "toLowerCase", "trim", "trimStart
  */
 export function withExpressionValues(plugin, getContext, options) {
   const test = options?.test ?? isHeading;
+  const getDeclarations = options?.getDeclarations;
 
   /**
    * @this {Processor}
@@ -73,7 +87,7 @@ export function withExpressionValues(plugin, getContext, options) {
      * @returns {unknown}
      */
     return function (tree, file) {
-      const texts = inject(tree, file, getContext, test);
+      const texts = inject(tree, file, getContext, test, getDeclarations);
 
       /** @param {unknown} output */
       const finish = (output) => {
@@ -155,11 +169,12 @@ function isParent(node) {
  * @param {VFile} file
  * @param {GetContext} getContext
  * @param {(node: Node) => boolean} test
+ * @param {GetDeclarations | undefined} getDeclarations
  * @returns {Array<Node & {data: Record<string, unknown>}>}
  *   The text nodes that replaced expressions.
  */
-function inject(tree, file, getContext, test) {
-  const declared = declaredNames(tree);
+function inject(tree, file, getContext, test, getDeclarations) {
+  const own = isParent(tree) ? tree.children.filter((node) => node.type === "mdxjsEsm") : [];
   /** @type {Array<Node & {value: string, data: Record<string, unknown>}>} */
   const texts = [];
 
@@ -178,7 +193,8 @@ function inject(tree, file, getContext, test) {
       // expression renders without a paragraph, and rarely renders a plain string.
       if (inside && child.type === "mdxTextExpression") {
         const context = getContext(child) ?? getContext(file);
-        const value = context && valueOf(child, context, declared);
+        const declarations = getDeclarations?.(child) ?? getDeclarations?.(file) ?? own;
+        const value = context && valueOf(child, context, declaredValues(declarations, context));
         if (value !== undefined) {
           const text = { type: "text", value, data: { [MARK]: child } };
           node.children[index] = text;
@@ -241,21 +257,14 @@ function markOf(node) {
  *
  * @param {Node} node
  * @param {Readonly<Record<string, unknown>>} context
- * @param {Set<string>} declared
+ * @param {ReadonlyMap<string, unknown>} declared
  * @returns {string | undefined}
  */
 function valueOf(node, context, declared) {
   const body = statementsOf(node);
   if (body?.length !== 1 || body[0].type !== "ExpressionStatement") return undefined;
 
-  /** @type {unknown} */
-  let value;
-  try {
-    value = evaluate(body[0].expression, context, declared);
-  } catch {
-    // A getter or a proxy in the context may throw; the expression then stays as it is.
-    return undefined;
-  }
+  const value = evaluate(body[0].expression, context, declared);
 
   // React renders strings and numbers; booleans, null and undefined render nothing.
   if (typeof value === "string") return value;
@@ -268,7 +277,7 @@ function valueOf(node, context, declared) {
  *
  * @param {Expression} expression
  * @param {Readonly<Record<string, unknown>>} context
- * @param {Set<string>} declared
+ * @param {ReadonlyMap<string, unknown>} declared
  * @returns {unknown}
  */
 function evaluate(expression, context, declared) {
@@ -279,8 +288,9 @@ function evaluate(expression, context, declared) {
   const run = (node) => {
     switch (node.type) {
       case "Identifier": {
-        if (declared.has(node.name) || !Object.hasOwn(context, node.name)) return FAIL;
-        return context[node.name];
+        // A declared name wins, also when its value is unknown.
+        if (declared.has(node.name)) return declared.get(node.name);
+        return Object.hasOwn(context, node.name) ? context[node.name] : FAIL;
       }
 
       case "Literal":
@@ -366,7 +376,12 @@ function evaluate(expression, context, declared) {
     }
   };
 
-  return run(expression);
+  try {
+    return run(expression);
+  } catch {
+    // A getter or a proxy in the context may throw.
+    return FAIL;
+  }
 }
 
 /**
@@ -378,14 +393,18 @@ function isPrintable(value) {
 }
 
 /**
- * Names that the MDX declares itself, such as `export const`, which shadow the context.
+ * Returns the names that a document declares itself, which shadow the context. The value is
+ * `FAIL` unless it can be derived, which is possible only for `const`.
  *
- * @param {Node} tree
- * @returns {Set<string>}
+ * @param {readonly Node[]} nodes
+ * @param {Readonly<Record<string, unknown>>} context
+ * @returns {Map<string, unknown>}
  */
-function declaredNames(tree) {
-  /** @type {Set<string>} */
-  const names = new Set();
+function declaredValues(nodes, context) {
+  /** @type {Map<string, unknown>} */
+  const values = new Map();
+  /** @type {Array<[name: string, init: Expression]>} */
+  const constants = [];
 
   /**
    * @param {Pattern | null | undefined} pattern
@@ -393,7 +412,7 @@ function declaredNames(tree) {
    */
   const add = (pattern) => {
     if (!pattern) return;
-    if (pattern.type === "Identifier") names.add(pattern.name);
+    if (pattern.type === "Identifier") values.set(pattern.name, FAIL);
     else if (pattern.type === "ObjectPattern") {
       for (const property of pattern.properties) {
         add(property.type === "RestElement" ? property.argument : property.value);
@@ -404,32 +423,36 @@ function declaredNames(tree) {
     else if (pattern.type === "AssignmentPattern") add(pattern.left);
   };
 
-  const children = isParent(tree) ? tree.children : [];
-  for (const node of children) {
-    if (node.type !== "mdxjsEsm") continue;
-    const body = statementsOf(node) ?? [];
-
-    for (const statement of body) {
+  for (const node of nodes) {
+    for (const statement of statementsOf(node) ?? []) {
       if (statement.type === "ImportDeclaration") {
-        for (const specifier of statement.specifiers) names.add(specifier.local.name);
+        for (const specifier of statement.specifiers) values.set(specifier.local.name, FAIL);
         continue;
       }
 
       const declaration =
         statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
       if (declaration?.type === "VariableDeclaration") {
-        for (const declarator of declaration.declarations) add(declarator.id);
+        for (const { id, init } of declaration.declarations) {
+          add(id);
+          if (declaration.kind === "const" && id.type === "Identifier" && init) {
+            constants.push([id.name, init]);
+          }
+        }
       } else if (
         (declaration?.type === "FunctionDeclaration" ||
           declaration?.type === "ClassDeclaration") &&
         declaration.id
       ) {
-        names.add(declaration.id.name);
+        values.set(declaration.id.name, FAIL);
       }
     }
   }
 
-  return names;
+  // Every name is known by now, so a constant that uses a later one fails, as at run time.
+  for (const [name, init] of constants) values.set(name, evaluate(init, context, values));
+
+  return values;
 }
 
 /**

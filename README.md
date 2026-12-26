@@ -171,6 +171,7 @@ The wrapper does not run the code of an expression. It reads the syntax tree tha
 | Syntax | Example |
 | ------ | ------- |
 | Names in the values that `getContext` returns | `{version}` |
+| Names that the document declares with `const` | `{name}`, for `export const name = "ipikuka"` |
 | Members, also computed and optional | `{frontmatter.title}`, `{authors[0]}`, `{meta?.subtitle}` |
 | `props` and its members, when `getContext` returns a `props` value | `{props.version}`, `{props.frontmatter.title}`, `{props.authors?.[0]}` |
 | String and number literals | `{"text"}`, `{42}` |
@@ -183,7 +184,27 @@ The result is used only when it is a string or a finite number, the values that 
 
 Everything else leaves the expression as it is, without an error: unknown names, `props` when `getContext` returns no `props` value, other function calls such as `{Date.now()}`, and comments. The wrapped plugin then sees the expression as it would without the wrapper.
 
-A name that the document declares itself, with `import`, `export const`, `export function` or `export class`, does not get its value from `getContext`, because at run time the declaration wins.
+### Names that the document declares
+
+An MDX document can declare a value itself:
+
+```mdx
+export const name = "ipikuka"
+
+## Welcome to the {name} blog
+```
+
+The wrapper looks at the document first, and asks `getContext` only for names that the document does not declare:
+
+| In the document | What the wrapped plugin sees for `{name}` |
+| --------------- | ----------------------------------------- |
+| `export const name = "ipikuka"` | `ipikuka` |
+| `export const name = getName()` | the expression, as without the wrapper |
+| `name` is not declared | the value from `getContext` |
+
+In the second row, the value is not known before the code runs. The wrapper does not use a `name` from `getContext` instead, because the page would show another value. There is no error or warning.
+
+A `const` gets a value when the table above supports its code, also when it uses an earlier `const` or a value from `getContext`, such as ``export const full = `${name} v${version}` ``. These never get a value: names from `import`, `let`, `var`, functions, classes, destructuring such as `export const {title} = frontmatter`, and members of an object or an array written in the document, such as `{site.name}` for `export const site = {name: "ipikuka"}`.
 
 ## With next-mdx-remote-client
 
@@ -222,11 +243,19 @@ The headings get the IDs `getting-started` and `what-is-new-in-240`.
 Why it is easier with `next-mdx-remote-client`:
 
 * **No setup:** the frontmatter and the scope you pass to `evaluate` or `serialize` are the values. You do not repeat them in a `getContext` function.
-* **The frontmatter is not an export:** `next-mdx-remote-client` gives the frontmatter to the expressions without adding an `export const frontmatter` to the document. With setups that add such an export, such as `remark-mdx-frontmatter`, `frontmatter` is a name that the document declares, so the wrapper does not take it from `getContext`.
+* **The frontmatter is not an export:** `next-mdx-remote-client` gives the frontmatter to the expressions without adding an `export const frontmatter` to the document. With setups that add such an export, such as `remark-mdx-frontmatter`, `frontmatter` is a name that the document declares, so the wrapper does not take it from `getContext`, and it does not read the members of an object in the document.
 * **Imported documents:** with its source composition features, an MDX document can import other MDX documents. `getSourceContext` returns the frontmatter of the document a node comes from, so `## {frontmatter.title}` in an imported `note.mdx` gets the title of `note.mdx`, not the title of the article. When the same document is used twice, each use gets its own values.
+* **Names that a document declares:** a composed AST contains several documents without their `import` and `export` statements, so the wrapper cannot find `export const name = "ipikuka"` in it. Pass `getSourceDeclarations`, which returns the statements of the document a node comes from:
+
+  ```js
+  withExpressionValues(rehypeFlexibleToc, getSourceContext, {
+    getDeclarations: getSourceDeclarations
+  })
+  ```
+
 * **Both routers:** `getSourceContext` is exported from `next-mdx-remote-client/rsc` for the App Router and from `next-mdx-remote-client/serialize` for the Pages Router.
 
-`getSourceContext` is available in the beta release of `next-mdx-remote-client`, from version `3.1.0-beta.9`:
+`getSourceContext` is available in the beta release of `next-mdx-remote-client`, from version `3.1.0-beta.9`, and `getSourceDeclarations` from version `3.1.0-beta.15`:
 
 ```sh
 npm install next-mdx-remote-client@beta
@@ -395,6 +424,7 @@ A function that returns the same values for every node, such as `() => ({version
 ```ts
 type Options = {
   test?: (node: Node) => boolean
+  getDeclarations?: (target: Node | VFile) => readonly Node[] | undefined
 }
 ```
 
@@ -411,6 +441,11 @@ withExpressionValues(remarkPlugin, getContext, {
 
 To include the whole tree, use `test: () => true`.
 
+*   `getDeclarations` ([`GetDeclarations`][api-options], optional)
+    — returns the `import` and `export` nodes (`mdxjsEsm`) of a node's document; default: the ones at the top level of the tree
+
+Most setups do not need `getDeclarations`, because the tree of a single document contains its own imports and exports. Pass it when the tree does not contain them, or combines several documents. The wrapper calls it like `getContext`: with the expression node, and when that returns `undefined`, with the file. When that also returns `undefined`, it reads the tree.
+
 ## Notes
 
 * **Temporary values:** the values exist in the tree only while the wrapped plugin runs. What the plugin stores outside the tree keeps the values, such as the items of a TOC in `file.data`.
@@ -424,7 +459,7 @@ To include the whole tree, use `test: () => true`.
 
 ## Types
 
-This package is fully typed with TypeScript (using JSDoc). It exports the types `GetContext` and `Options`, and the type of the plugins it accepts, `Attacher`.
+This package is fully typed with TypeScript (using JSDoc). It exports the types `GetContext`, `GetDeclarations` and `Options`, and the type of the plugins it accepts, `Attacher`.
 
 The plugin it returns keeps the option types and the tree type of the wrapped plugin. For example, `withExpressionValues(rehypeFlexibleSlug, getContext)` takes the options of `rehype-flexible-slug` and works on a hast `Root`.
 

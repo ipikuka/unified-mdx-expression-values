@@ -149,8 +149,9 @@ test("withExpressionValues", async function (t) {
       `${declarations.join("\n")}\n\n${names.map((name) => `# {${name}}`).join("\n\n")}\n`,
       [withExpressionValues(record(seen), () => values)],
     );
-    // f is a property key, and m and n are re-exported, so they keep their values.
-    assert.deepEqual(seen, [..."abcde", "F", ..."ghijkl", "M", "N"]);
+    // The value of d is known. f is a property key, and m and n are re-exported, so they keep
+    // their values.
+    assert.deepEqual(seen, [..."abc", "1", "e", "F", ..."ghijkl", "M", "N"]);
   });
 
   await t.test(
