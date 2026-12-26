@@ -184,3 +184,88 @@ test("getDeclarations", async function (t) {
     );
   });
 });
+
+test("objects and arrays that the document declares", async function (t) {
+  await t.test("should derive their members", async function () {
+    assert.deepEqual(
+      await headings(
+        [
+          'export const label = "Label"',
+          "export const site = {",
+          '  name: "ipikuka", "full-name": "Talat", 1: "one", ["comp" + "uted"]: "yes", label,',
+          '  nested: {list: ["a", {deep: "b"}, 3]}, draft: true, none: null',
+          "}",
+          'export const tags = ["x", "y"]',
+          "export const first = tags[0]",
+          "",
+          '# {site.name} {site["full-name"]} {site[1]} {site.computed} {site.label}',
+          "",
+          "# {site.nested.list[0]} {site.nested.list[1].deep} {site.nested?.list[2]}",
+          "",
+          '# {site.draft ? "draft" : "live"} {site.none ?? "none"} {first} {tags.length}',
+          "",
+        ].join("\n"),
+      ),
+      ["ipikuka Talat one yes Label", "a b 3", "draft none x 2"],
+    );
+  });
+
+  await t.test("should lose only the members it cannot derive", async function () {
+    assert.deepEqual(
+      await headings(
+        'export const meta = {date: new Date(0), format() {}, title: "Title", list: [compute(), "b"]}\n\n# {meta.title} {meta.list[1]}\n\n# {meta.date}\n\n# {meta.list[0]}\n\n# {meta.missing}\n\n# {meta.toString}\n\n# {meta}\n\n# {meta.date ?? "none"}\n',
+        { meta: { date: "scoped", missing: "scoped" } },
+      ),
+      [
+        "Title b",
+        "meta.date",
+        "meta.list[0]",
+        "meta.missing",
+        "meta.toString",
+        "meta",
+        'meta.date ?? "none"',
+      ],
+    );
+  });
+
+  await t.test("should not derive an object with an unknown shape", async function () {
+    for (const init of [
+      '{a: "a", ...rest}',
+      '{a: "a", get b() { return 1 }}',
+      '{a: "a", [unknown()]: "b"}',
+      '{a: "a", __proto__: {b: "b"}}',
+    ]) {
+      assert.deepEqual(await headings(`export const o = ${init}\n\n# {o.a}\n`), ["o.a"], init);
+    }
+    for (const init of ['["a", ...rest]', '["a", , "b"]']) {
+      assert.deepEqual(
+        await headings(`export const o = ${init}\n\n# {o[0]}\n`),
+        ["o[0]"],
+        init,
+      );
+    }
+  });
+
+  await t.test("should derive the frontmatter that a plugin exports", async function () {
+    /** @type {string[]} */
+    const seen = [];
+    await runRemark("# {frontmatter.title}\n", [
+      // As remark-mdx-frontmatter does.
+      () =>
+        /** @param {Root} tree */
+        (tree) => {
+          const [node] = statements('export const frontmatter = {"title": "Getting Started"}');
+          tree.children.unshift(/** @type {Root["children"][number]} */ (node));
+        },
+      withExpressionValues(
+        () =>
+          /** @param {Root} tree */
+          (tree) => {
+            seen.push(toString(tree.children[1]));
+          },
+        () => undefined,
+      ),
+    ]);
+    assert.deepEqual(seen, ["Getting Started"]);
+  });
+});

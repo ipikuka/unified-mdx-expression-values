@@ -192,9 +192,9 @@ function inject(tree, file, getContext, test, getDeclarations) {
       // Only inline expressions: their value is part of the surrounding text. A block
       // expression renders without a paragraph, and rarely renders a plain string.
       if (inside && child.type === "mdxTextExpression") {
-        const context = getContext(child) ?? getContext(file);
+        const context = getContext(child) ?? getContext(file) ?? {};
         const declarations = getDeclarations?.(child) ?? getDeclarations?.(file) ?? own;
-        const value = context && valueOf(child, context, declaredValues(declarations, context));
+        const value = valueOf(child, context, declaredValues(declarations, context));
         if (value !== undefined) {
           const text = { type: "text", value, data: { [MARK]: child } };
           node.children[index] = text;
@@ -310,6 +310,32 @@ function evaluate(expression, context, declared) {
         return text;
       }
 
+      // A member without a known value holds `FAIL`, so the other members stay available.
+      case "ArrayExpression": {
+        /** @type {unknown[]} */
+        const items = [];
+        for (const element of node.elements) {
+          // A spread or a hole changes what the other indexes hold.
+          if (!element || element.type === "SpreadElement") return FAIL;
+          items.push(run(element));
+        }
+        return items;
+      }
+
+      case "ObjectExpression": {
+        /** @type {Record<string | number, unknown>} */
+        const object = Object.create(null);
+        for (const property of node.properties) {
+          // A spread or an accessor may change the other members.
+          if (property.type === "SpreadElement" || property.kind !== "init") return FAIL;
+          const key = keyOf(/** @type {Expression} */ (property.key), property.computed);
+          // `__proto__: value` sets the prototype.
+          if (!isPrintable(key) || (key === "__proto__" && !property.computed)) return FAIL;
+          object[key] = run(/** @type {Expression} */ (property.value));
+        }
+        return object;
+      }
+
       case "ChainExpression":
         return run(node.expression);
 
@@ -318,11 +344,7 @@ function evaluate(expression, context, declared) {
         const object = run(node.object);
         if (object === FAIL) return FAIL;
         if (object == null) return node.optional ? undefined : FAIL;
-        const key = node.computed
-          ? run(/** @type {Expression} */ (node.property))
-          : node.property.type === "Identifier"
-            ? node.property.name
-            : FAIL;
+        const key = keyOf(/** @type {Expression} */ (node.property), node.computed);
         if (!isPrintable(key) || typeof object !== "object" || !Object.hasOwn(object, key)) {
           return FAIL;
         }
@@ -375,6 +397,14 @@ function evaluate(expression, context, declared) {
         return FAIL;
     }
   };
+
+  /**
+   * @param {Expression} node
+   * @param {boolean} computed
+   * @returns {unknown}
+   */
+  const keyOf = (node, computed) =>
+    !computed && node.type === "Identifier" ? node.name : run(node);
 
   try {
     return run(expression);

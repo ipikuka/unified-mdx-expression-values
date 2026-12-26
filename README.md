@@ -171,7 +171,7 @@ The wrapper does not run the code of an expression. It reads the syntax tree tha
 | Syntax | Example |
 | ------ | ------- |
 | Names in the values that `getContext` returns | `{version}` |
-| Names that the document declares with `const` | `{name}`, for `export const name = "ipikuka"` |
+| Names that the document declares with `const` | `{name}`, for `export const name = "ipikuka"`; `{site.name}`, for `export const site = {name: "ipikuka"}` |
 | Members, also computed and optional | `{frontmatter.title}`, `{authors[0]}`, `{meta?.subtitle}` |
 | `props` and its members, when `getContext` returns a `props` value | `{props.version}`, `{props.frontmatter.title}`, `{props.authors?.[0]}` |
 | String and number literals | `{"text"}`, `{42}` |
@@ -204,7 +204,17 @@ The wrapper looks at the document first, and asks `getContext` only for names th
 
 In the second row, the value is not known before the code runs. The wrapper does not use a `name` from `getContext` instead, because the page would show another value. There is no error or warning.
 
-A `const` gets a value when the table above supports its code, also when it uses an earlier `const` or a value from `getContext`, such as ``export const full = `${name} v${version}` ``. These never get a value: names from `import`, `let`, `var`, functions, classes, destructuring such as `export const {title} = frontmatter`, and members of an object or an array written in the document, such as `{site.name}` for `export const site = {name: "ipikuka"}`.
+A `const` gets a value when the table above supports its code, also when it uses an earlier `const` or a value from `getContext`, such as ``export const full = `${name} v${version}` ``. These never get a value: names from `import`, `let`, `var`, functions, classes, and destructuring such as `export const {title} = frontmatter`.
+
+A `const` can also be an object or an array, nested too. A member whose value is not known does not affect the others:
+
+```mdx
+export const site = {name: "ipikuka", tags: ["mdx", "react"], built: new Date()}
+
+## {site.name} and {site.tags[0]}
+```
+
+The heading becomes `ipikuka and mdx`, while `{site.built}` would stay an expression. An object or an array with a spread (`...rest`), a getter or a setter gets no value at all. The wrapper reads the value as it is written, so do not use it for an object that your code changes later.
 
 ## With next-mdx-remote-client
 
@@ -243,7 +253,7 @@ The headings get the IDs `getting-started` and `what-is-new-in-240`.
 Why it is easier with `next-mdx-remote-client`:
 
 * **No setup:** the frontmatter and the scope you pass to `evaluate` or `serialize` are the values. You do not repeat them in a `getContext` function.
-* **The frontmatter is not an export:** `next-mdx-remote-client` gives the frontmatter to the expressions without adding an `export const frontmatter` to the document. With setups that add such an export, such as `remark-mdx-frontmatter`, `frontmatter` is a name that the document declares, so the wrapper does not take it from `getContext`, and it does not read the members of an object in the document.
+* **The frontmatter is not an export:** `next-mdx-remote-client` gives the frontmatter to the expressions without adding an `export const frontmatter` to the document. With setups that add such an export, such as `remark-mdx-frontmatter`, `frontmatter` is a name that the document declares, and the wrapper reads its value from there ([see below](#with-remark-mdx-frontmatter)).
 * **Imported documents:** with its source composition features, an MDX document can import other MDX documents. `getSourceContext` returns the frontmatter of the document a node comes from, so `## {frontmatter.title}` in an imported `note.mdx` gets the title of `note.mdx`, not the title of the article. When the same document is used twice, each use gets its own values.
 * **Names that a document declares:** a composed AST contains several documents without their `import` and `export` statements, so the wrapper cannot find `export const name = "ipikuka"` in it. Pass `getSourceDeclarations`, which returns the statements of the document a node comes from:
 
@@ -304,7 +314,35 @@ const {default: Content} = await evaluate(file, {
 
 The headings get the IDs `getting-started` and `what-is-new-in-240`.
 
-With `remark-mdx-frontmatter`, the document declares `export const frontmatter`, so `{frontmatter.title}` does not get a value from `getContext`. Pass the frontmatter as props and write `{props.frontmatter.title}`, as above.
+#### With remark-mdx-frontmatter
+
+[`remark-mdx-frontmatter`][remark-mdx-frontmatter] adds the frontmatter to the document as `export const frontmatter = {title: 'Getting Started'}`. The wrapper finds the values there, so `getContext` has nothing to return:
+
+```js
+import {evaluate} from '@mdx-js/mdx'
+import * as runtime from 'react/jsx-runtime'
+import rehypeFlexibleSlug from 'rehype-flexible-slug'
+import remarkFrontmatter from 'remark-frontmatter'
+import remarkMdxFrontmatter from 'remark-mdx-frontmatter'
+import {withExpressionValues} from 'unified-mdx-expression-values'
+
+const source = `---
+title: Getting Started
+---
+
+## {frontmatter.title}
+`
+
+const {default: Content} = await evaluate(source, {
+  ...runtime,
+  remarkPlugins: [remarkFrontmatter, remarkMdxFrontmatter],
+  rehypePlugins: [withExpressionValues(rehypeFlexibleSlug, () => undefined)]
+})
+```
+
+The heading gets the ID `getting-started`.
+
+If you wrap a **remark** plugin, put it after `remarkMdxFrontmatter`. Before that plugin runs, the document does not contain the export yet. Rehype plugins always run later, so their order does not matter for this.
 
 ### @next/mdx
 
@@ -415,7 +453,7 @@ A plugin that takes the same options as the wrapped plugin, and works on the sam
 type GetContext = (target: Node | VFile) => Readonly<Record<string, unknown>> | undefined
 ```
 
-A function that returns the values that the expressions of a node's document see, by name. For each expression, the wrapper calls `getContext` with the expression node. When it returns `undefined`, the wrapper calls it again with the file being compiled. When that also returns `undefined`, the expression is left as it is.
+A function that returns the values that the expressions of a node's document see, by name. For each expression, the wrapper calls `getContext` with the expression node. When it returns `undefined`, the wrapper calls it again with the file being compiled. When that also returns `undefined`, only the values that the document itself contains are available, such as `export const name = "ipikuka"`. So `() => undefined` is enough for a document that needs no other values.
 
 A function that returns the same values for every node, such as `() => ({version: '2.4.0'})`, is enough for a single document. For documents that read `props`, return them under that name, such as `() => ({props: {version: '2.4.0'}})`. `getSourceContext` of `next-mdx-remote-client` has this signature.
 
@@ -574,6 +612,7 @@ I also build low-level utilities and plugins for the Unified ecosystem that can 
 [mdx-js]: https://mdxjs.com/packages/mdx/
 [next-mdx]: https://nextjs.org/docs/app/guides/mdx
 [next-mdx-remote]: https://github.com/hashicorp/next-mdx-remote
+[remark-mdx-frontmatter]: https://github.com/remcohaszing/remark-mdx-frontmatter
 [vfile-matter]: https://github.com/vfile/vfile-matter
 [nmrc]: https://github.com/ipikuka/next-mdx-remote-client
 [mdast]: https://github.com/syntax-tree/mdast
