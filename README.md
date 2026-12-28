@@ -16,9 +16,16 @@ A warm thanks 🙌 to [@ErfanEbrahimnia](https://github.com/ErfanEbrahimnia), [@
 [![typescript][badge-typescript]][url-typescript]
 [![license][badge-license]][url-license]
 
-**`unified-mdx-expression-values`** is a [Unified][unified] plugin wrapper that shows the values of MDX expressions to the remark or rehype plugin it wraps, and puts the expressions back right after that plugin.
+**`unified-mdx-expression-values`** lets [Unified][unified] plugins work with the values of MDX expressions. It has two independent exports:
 
-**Wrap the plugin that needs the values. No other plugin sees them.**
+| | [`withExpressionValues`](#withexpressionvalues) | [`remarkMdxResolveExpressions`](#remarkmdxresolveexpressions) |
+| - | ----- | ----- |
+| It is | a wrapper around another plugin | a remark plugin |
+| For | a value in a heading: `## New in {version}` | a condition around JSX: `{isOpen && <Faq />}` |
+| It puts | the value, as text | the JSX that the condition selects, or nothing |
+| How long | only while the wrapped plugin runs | permanently, so the page follows it too |
+
+Use only the one you need. They also work together.
 
 ## When should I use this?
 
@@ -38,6 +45,8 @@ The page shows `Getting Started` and `What is new in 2.4.0`, but remark and rehy
 | [`rehype-flexible-slug`][rehype-flexible-slug], [`rehype-flexible-toc`][rehype-flexible-toc] and other plugins that read only `text` nodes | nothing for the expression | an empty ID `""`, `what-is-new-in` |
 
 **`unified-mdx-expression-values`** fixes this without changing those plugins. You wrap the plugin that needs the values, and give the wrapper a function that returns the values the expressions see. While the wrapped plugin runs, each expression whose value can be derived is a plain text node with that value. Then the expressions are back, so MDX still renders them at run time and other plugins see the tree as it was.
+
+Conditions have a similar problem. In `{isOpen && <Faq />}`, plugins see only code, not a `<Faq />` element. See [Resolve conditions around JSX](#resolve-conditions-around-jsx).
 
 It works best with [`next-mdx-remote-client`][nmrc], which provides that function, [`getSourceContext`](#with-next-mdx-remote-client), ready to use: it knows the frontmatter and the scope of each document, imported documents included.
 
@@ -133,7 +142,60 @@ The heading gets the ID `doc-what-is-new-in-240`. The compiled page still render
 
 When several plugins need the values, wrap each of them separately. Each wrapper puts the expressions back when its plugin finishes, so the plugins between them see the expressions.
 
+### Resolve conditions around JSX
+
+An author can show a component only sometimes:
+
+```mdx
+{isOpen && <Faq />}
+```
+
+The page is correct, but remark and rehype plugins see one `mdxFlowExpression` node, and no `Faq` element. If `isOpen` is known when the document is compiled, `remarkMdxResolveExpressions` puts the result into the tree:
+
+```js
+import {compile} from '@mdx-js/mdx'
+import {remarkMdxResolveExpressions} from 'unified-mdx-expression-values'
+
+const getContext = () => ({isOpen: true})
+
+const file = await compile('{isOpen && <Faq />}', {
+  remarkPlugins: [[remarkMdxResolveExpressions, {getContext}]]
+})
+```
+
+| `isOpen` | The document is compiled as |
+| -------- | --------------------------- |
+| `true` | `<Faq />` |
+| `false` | an empty document |
+| not known | `{isOpen && <Faq />}`, as without the plugin |
+
+Put it first in `remarkPlugins`, so the other plugins see the result. Once is enough: the change is permanent. `withExpressionValues` is not needed for it.
+
+> [!IMPORTANT]
+> The decision is made at compile time. If `isOpen` changes later, for example in the browser, the page does not change. Do not use the plugin for such a condition.
+
+It resolves these conditions, when they stand in their own block, also inside other JSX:
+
+| Syntax | Example |
+| ------ | ------- |
+| `&&`, `\|\|` and `??` | `{isOpen && <Faq />}` |
+| `? :` | `{isOpen ? <Faq /> : <Other />}` |
+| `!` | `{!isHidden && <Faq />}` |
+| `===` and `!==` with strings, numbers, booleans, `null` and `undefined` | `{frontmatter.type === "guide" && <Faq />}` |
+| `<`, `<=`, `>` and `>=` with two numbers or two strings | `{topics.length > 3 && <Faq />}` |
+
+The values come from `getContext` and from the `const` declarations of the document, [as below](#which-values-are-derived).
+
+Everything else stays as it is, without an error, and the page still renders it:
+
+* a value that is not known, such as `{props.isOpen && <Faq />}` without a `props` value, or `{isOpen() && <Faq />}`;
+* a list, such as `{topics.map((topic) => <Faq key={topic} />)}`;
+* a condition inside a sentence, such as `See {isOpen && <Faq />} below`;
+* a condition that renders text or a number, such as `{count && <Faq />}` when `count` is `0`, because React renders the `0`.
+
 ## How it works
+
+This section is about `withExpressionValues`.
 
 ### The wrapper does not know the plugin it wraps
 
@@ -178,6 +240,7 @@ The wrapper does not run the code of an expression. It reads the syntax tree tha
 | Template literals | `` {`v${version}`} `` |
 | `+` with strings and numbers | `{name + " " + version}` |
 | `??`, `\|\|`, `&&` and `? :` | `{subtitle ?? title}` |
+| `!`, `===`, `!==`, `<`, `<=`, `>` and `>=`, in a condition | `{type === "guide" ? "Guide" : "Post"}` |
 | String methods without arguments | `{title.toUpperCase()}`, `.toLowerCase()`, `.trim()`, `.trimStart()`, `.trimEnd()` |
 
 The result is used only when it is a string or a finite number, the values that React renders as text. Booleans, `null` and `undefined` render nothing, so they are not used.
@@ -263,6 +326,7 @@ Why it is easier with `next-mdx-remote-client`:
   })
   ```
 
+* **Conditions:** `remarkMdxResolveExpressions` takes the same function: `remarkPlugins: [[remarkMdxResolveExpressions, {getContext: getSourceContext}]]`. Then an imported document in a condition, such as `{isOpen && <Faq />}`, is a part of the composed AST, so its headings are in the TOC.
 * **Both routers:** `getSourceContext` is exported from `next-mdx-remote-client/rsc` for the App Router and from `next-mdx-remote-client/serialize` for the Pages Router.
 
 `getSourceContext` is available in the beta release of `next-mdx-remote-client`, from version `3.1.0-beta.9`, and `getSourceDeclarations` from version `3.1.0-beta.15`:
@@ -426,7 +490,7 @@ Install `@next/mdx` and add the `mdx-components` file as in the [Next.js MDX gui
 
 ## API
 
-This package exports the identifier [**`withExpressionValues`**][api-with-expression-values]. There is no default export.
+This package exports the identifiers [**`withExpressionValues`**][api-with-expression-values] and [**`remarkMdxResolveExpressions`**](#remarkmdxresolveexpressions). There is no default export.
 
 ### `withExpressionValues`
 
@@ -446,6 +510,23 @@ Wraps a remark or rehype plugin. While the wrapped plugin runs, each inline MDX 
 ###### Returns
 
 A plugin that takes the same options as the wrapped plugin, and works on the same tree type.
+
+### `remarkMdxResolveExpressions`
+
+**`unified().use(remarkMdxResolveExpressions[, options])`**
+
+A remark plugin that replaces a condition around JSX, such as `{isOpen && <Faq />}`, with the JSX that it selects, or removes it. See [Resolve conditions around JSX](#resolve-conditions-around-jsx).
+
+```ts
+type ResolveExpressionsOptions = {
+  getContext?: GetContext
+}
+```
+
+*   `getContext` ([`GetContext`][api-get-context], optional)
+    — returns the values that the expressions of a node's document see; default: only the values that the document declares with `const` are known
+
+The text inside the JSX stays text, as MDX treats it: `{isOpen && <div># Hi</div>}` does not become a heading. The new nodes get the position of the expression.
 
 ### `getContext`
 
@@ -497,7 +578,7 @@ Most setups do not need `getDeclarations`, because the tree of a single document
 
 ## Types
 
-This package is fully typed with TypeScript (using JSDoc). It exports the types `GetContext`, `GetDeclarations` and `Options`, and the type of the plugins it accepts, `Attacher`.
+This package is fully typed with TypeScript (using JSDoc). It exports the types `GetContext`, `GetDeclarations`, `Options` and `ResolveExpressionsOptions`, and the type of the plugins it accepts, `Attacher`.
 
 The plugin it returns keeps the option types and the tree type of the wrapped plugin. For example, `withExpressionValues(rehypeFlexibleSlug, getContext)` takes the options of `rehype-flexible-slug` and works on a hast `Root`.
 

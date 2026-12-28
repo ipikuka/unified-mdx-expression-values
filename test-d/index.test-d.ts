@@ -6,8 +6,16 @@ import { unified, type Plugin, type Processor, type Transformer } from "unified"
 import type { VFile } from "vfile";
 import rehypeFlexibleSlug, { type FlexibleSlugOptions } from "rehype-flexible-slug";
 import rehypeFlexibleToc, { type FlexibleTocOptions } from "rehype-flexible-toc";
-import { withExpressionValues } from "unified-mdx-expression-values";
-import type { GetContext, GetDeclarations, Options } from "unified-mdx-expression-values";
+import {
+  remarkMdxResolveExpressions,
+  withExpressionValues,
+} from "unified-mdx-expression-values";
+import type {
+  GetContext,
+  GetDeclarations,
+  Options,
+  ResolveExpressionsOptions,
+} from "unified-mdx-expression-values";
 
 declare const getContext: GetContext;
 declare const remarkPlugin: Plugin<[{ depth: number }], MdastRoot>;
@@ -65,3 +73,16 @@ expectError(withExpressionValues(rehypeFlexibleSlug, getContext).call(undefined)
 const attacher = withExpressionValues(rehypeFlexibleSlug, getContext);
 declare const processor: Processor;
 expectType<Transformer<HastRoot, HastRoot> | undefined | void>(attacher.call(processor));
+
+expectAssignable<ResolveExpressionsOptions>({});
+expectAssignable<ResolveExpressionsOptions>({ getContext: getSourceContext });
+expectError<ResolveExpressionsOptions>({ getContext: () => "2.4.0" });
+
+unified()
+  .use(remarkMdxResolveExpressions)
+  .use(remarkMdxResolveExpressions, null)
+  .use(remarkMdxResolveExpressions, { getContext: getSourceContext })
+  .use([[remarkMdxResolveExpressions, { getContext }]]);
+
+expectError(unified().use(remarkMdxResolveExpressions, { getContext: "values" }));
+expectError(remarkMdxResolveExpressions(getSourceContext));

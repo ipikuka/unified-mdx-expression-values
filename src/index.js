@@ -1,5 +1,6 @@
 /**
  * @import {Expression, Pattern, Program} from 'estree'
+ * @import {JSXAttribute, JSXElement, JSXFragment, JSXSpreadAttribute} from 'estree-jsx'
  * @import {Node} from 'unist'
  * @import {Plugin, Processor, TransformCallback} from 'unified'
  * @import {VFile} from 'vfile'
@@ -35,6 +36,14 @@
  * @property {GetDeclarations | undefined} [getDeclarations]
  *   Returns the imports and exports of a node's document. Needed only for a tree that does not
  *   contain them, or that combines several documents. Default: the ones in the tree.
+ */
+
+/**
+ * @typedef {object} ResolveExpressionsOptions
+ *   Configuration of `remarkMdxResolveExpressions`.
+ * @property {GetContext | undefined} [getContext]
+ *   Returns the values that the expressions of a node's document see. Default: only the values
+ *   that the document declares with `const` are known.
  */
 
 /**
@@ -130,6 +139,73 @@ export function withExpressionValues(plugin, getContext, options) {
   }
 
   return /** @type {Plugin<Settings, Tree, Tree>} */ (attacher);
+}
+
+/**
+ * A remark plugin that resolves the conditions around JSX, such as `{isOpen && <Faq />}`, when
+ * their values are known at compile time. The expression is replaced by the JSX that it
+ * selects, or removed. The change is permanent, so the page follows it too.
+ *
+ * Only expressions in their own block are resolved. Any other expression stays as it is.
+ *
+ * @param {ResolveExpressionsOptions | null | undefined} [options]
+ *   Configuration.
+ * @returns {(tree: Node, file: VFile) => undefined}
+ *   Transformer.
+ */
+export function remarkMdxResolveExpressions(options) {
+  const getContext = options?.getContext;
+
+  return function (tree, file) {
+    const source = String(file);
+    const esm = isParent(tree) ? tree.children.filter((node) => node.type === "mdxjsEsm") : [];
+
+    /**
+     * @param {Node} node
+     * @returns {undefined}
+     */
+    const walk = (node) => {
+      if (!isParent(node)) return;
+
+      for (let index = 0; index < node.children.length; index++) {
+        const child = node.children[index];
+        const result = child.type === "mdxFlowExpression" ? resolveNode(child) : undefined;
+
+        if (result) {
+          node.children.splice(index, 1, ...result);
+          index--; // The result may contain other conditions.
+        } else {
+          walk(child);
+        }
+      }
+    };
+
+    /**
+     * @param {Node} node
+     * @returns {Node[] | undefined}
+     */
+    const resolveNode = (node) => {
+      const body = statementsOf(node);
+      if (body?.length !== 1 || body[0].type !== "ExpressionStatement") return undefined;
+
+      const { expression } = body[0];
+      if (
+        expression.type !== "LogicalExpression" &&
+        expression.type !== "ConditionalExpression"
+      ) {
+        return undefined;
+      }
+
+      const context = getContext?.(node) ?? getContext?.(file) ?? {};
+      const declared = declaredValues(esm, context);
+      const selected = select(expression, (part) => evaluate(part, context, declared));
+
+      if (selected === undefined) return undefined;
+      return selected ? [toNode(selected, node, source, true)] : [];
+    };
+
+    walk(tree);
+  };
 }
 
 /**
@@ -290,7 +366,8 @@ function evaluate(expression, context, declared) {
       case "Identifier": {
         // A declared name wins, also when its value is unknown.
         if (declared.has(node.name)) return declared.get(node.name);
-        return Object.hasOwn(context, node.name) ? context[node.name] : FAIL;
+        if (Object.hasOwn(context, node.name)) return context[node.name];
+        return node.name === "undefined" ? undefined : FAIL;
       }
 
       case "Literal":
@@ -351,10 +428,17 @@ function evaluate(expression, context, declared) {
         return /** @type {Record<string | number, unknown>} */ (object)[key];
       }
 
+      case "UnaryExpression": {
+        if (node.operator !== "!") return FAIL;
+        const value = run(node.argument);
+        return value === FAIL ? FAIL : !value;
+      }
+
       case "BinaryExpression": {
-        if (node.operator !== "+" || node.left.type === "PrivateIdentifier") return FAIL;
+        if (node.left.type === "PrivateIdentifier") return FAIL;
         const left = run(node.left);
         const right = run(node.right);
+        if (node.operator !== "+") return compare(node.operator, left, right);
         if (!isPrintable(left) || !isPrintable(right)) return FAIL;
         return typeof left === "number" && typeof right === "number"
           ? left + right
@@ -412,6 +496,37 @@ function evaluate(expression, context, declared) {
     // A getter or a proxy in the context may throw.
     return FAIL;
   }
+}
+
+/**
+ * Compares two values, only when both are primitive: an object that the document declares is a
+ * copy here, so its identity says nothing about the page.
+ *
+ * @param {string} operator
+ * @param {unknown} left
+ * @param {unknown} right
+ * @returns {unknown}
+ */
+function compare(operator, left, right) {
+  if (!isComparable(left) || !isComparable(right)) return FAIL;
+  if (operator === "===") return left === right;
+  if (operator === "!==") return left !== right;
+
+  // JavaScript converts mixed types in its own way, which is rarely what the author means.
+  if (!isPrintable(left) || !isPrintable(right) || typeof left !== typeof right) return FAIL;
+  if (operator === "<") return left < right;
+  if (operator === "<=") return left <= right;
+  if (operator === ">") return left > right;
+  if (operator === ">=") return left >= right;
+  return FAIL;
+}
+
+/**
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isComparable(value) {
+  return value == null || typeof value === "boolean" || isPrintable(value);
 }
 
 /**
@@ -494,4 +609,195 @@ function declaredValues(nodes, context) {
 function statementsOf(node) {
   const data = /** @type {{estree?: Program | null | undefined} | undefined} */ (node.data);
   return data?.estree?.body;
+}
+
+/**
+ * Returns the JSX that an expression renders, `null` when it renders nothing, or `undefined`
+ * when that is not known, or when it renders something else.
+ *
+ * @param {Expression} expression
+ * @param {(expression: Expression) => unknown} valueOf
+ * @returns {JSXElement | JSXFragment | null | undefined}
+ */
+function select(expression, valueOf) {
+  if (expression.type === "JSXElement" || expression.type === "JSXFragment") return expression;
+
+  if (expression.type === "ConditionalExpression") {
+    const condition = valueOf(expression.test);
+    if (condition === FAIL) return undefined;
+    return select(condition ? expression.consequent : expression.alternate, valueOf);
+  }
+
+  if (expression.type === "LogicalExpression") {
+    const left = valueOf(expression.left);
+    if (left === FAIL) return undefined;
+    const { operator } = expression;
+    const useRight = operator === "&&" ? left : operator === "||" ? !left : left == null;
+    return useRight ? select(expression.right, valueOf) : renderless(left);
+  }
+
+  return renderless(valueOf(expression));
+}
+
+/**
+ * React renders nothing for these values. It renders the others, also `0`.
+ *
+ * @param {unknown} value
+ * @returns {null | undefined}
+ */
+function renderless(value) {
+  return value == null || typeof value === "boolean" || value === "" ? null : undefined;
+}
+
+/**
+ * Turns JSX inside an expression into the node that the MDX parser creates for JSX outside of
+ * one. The text in it stays text: markdown has no meaning inside an expression.
+ *
+ * @param {JSXElement | JSXFragment} jsx
+ * @param {Node} origin
+ *   The expression node, whose position the new nodes get.
+ * @param {string} source
+ * @param {boolean} flow
+ *   Whether the element is in its own block, not next to text.
+ * @returns {Node}
+ */
+function toNode(jsx, origin, source, flow) {
+  /** @type {Array<string | JSXElement | JSXFragment | Expression>} */
+  const parts = [];
+  for (const child of jsx.children) {
+    if (child.type === "JSXText") {
+      const text = cleanText(child.value);
+      if (text) parts.push(text);
+    } else if (child.type === "JSXElement" || child.type === "JSXFragment") {
+      parts.push(child);
+    } else if (child.expression.type !== "JSXEmptyExpression") {
+      parts.push(child.expression);
+    }
+  }
+
+  const inner = flow && !parts.some((part) => typeof part === "string");
+  const children = parts.map((part) => {
+    if (typeof part === "string") return { type: "text", value: part };
+    if (part.type === "JSXElement" || part.type === "JSXFragment") {
+      return toNode(part, origin, source, inner);
+    }
+    return {
+      type: inner ? "mdxFlowExpression" : "mdxTextExpression",
+      ...toCode(part, source),
+      position: origin.position,
+    };
+  });
+
+  const opening = jsx.type === "JSXElement" ? jsx.openingElement : undefined;
+  const node = {
+    type: flow ? "mdxJsxFlowElement" : "mdxJsxTextElement",
+    name: opening ? nameOf(opening.name) : null,
+    attributes: (opening?.attributes ?? []).map((attribute) => toAttribute(attribute, source)),
+    children,
+    position: origin.position,
+    // As MDX marks the JSX that an author writes: `components` do not replace its HTML tags.
+    data: { _mdxExplicitJsx: true },
+  };
+  return node;
+}
+
+/**
+ * @param {JSXAttribute | JSXSpreadAttribute} attribute
+ * @param {string} source
+ * @returns {object}
+ */
+function toAttribute(attribute, source) {
+  if (attribute.type === "JSXSpreadAttribute") {
+    /** @type {Expression} */
+    const object = {
+      type: "ObjectExpression",
+      properties: [{ type: "SpreadElement", argument: attribute.argument }],
+    };
+    return {
+      type: "mdxJsxExpressionAttribute",
+      value: `...${codeOf(attribute.argument, source)}`,
+      data: { estree: programOf(object) },
+    };
+  }
+
+  const { value } = attribute;
+  const name = nameOf(attribute.name);
+  if (!value) return { type: "mdxJsxAttribute", name, value: null };
+  if (value.type === "Literal") {
+    return { type: "mdxJsxAttribute", name, value: String(value.value) };
+  }
+
+  // JSX without braces, as in `icon=<Star />`, is an expression too.
+  const expression = /** @type {Expression} */ (
+    value.type === "JSXExpressionContainer" ? value.expression : value
+  );
+  return {
+    type: "mdxJsxAttribute",
+    name,
+    value: { type: "mdxJsxAttributeValueExpression", ...toCode(expression, source) },
+  };
+}
+
+/**
+ * @param {JSXElement["openingElement"]["name"] | JSXAttribute["name"]} name
+ * @returns {string}
+ */
+function nameOf(name) {
+  if (name.type === "JSXIdentifier") return name.name;
+  if (name.type === "JSXNamespacedName") return `${name.namespace.name}:${name.name.name}`;
+  return `${nameOf(name.object)}.${name.property.name}`;
+}
+
+/**
+ * @param {Expression} expression
+ * @param {string} source
+ * @returns {{value: string, data: {estree: Program}}}
+ */
+function toCode(expression, source) {
+  return { value: codeOf(expression, source), data: { estree: programOf(expression) } };
+}
+
+/**
+ * @param {Expression} expression
+ * @param {string} source
+ * @returns {string}
+ */
+function codeOf(expression, source) {
+  // The parser adds the offsets, which the ESTree types do not have.
+  const { start, end } = /** @type {{start: number, end: number}} */ (
+    /** @type {unknown} */ (expression)
+  );
+  return source.slice(start, end);
+}
+
+/**
+ * @param {Expression} expression
+ * @returns {Program}
+ */
+function programOf(expression) {
+  return {
+    type: "Program",
+    body: [{ type: "ExpressionStatement", expression }],
+    sourceType: "module",
+    comments: [],
+  };
+}
+
+/**
+ * Removes the line breaks and the indentation from JSX text, as JSX compilers do.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function cleanText(value) {
+  const lines = value.split(/\r\n|\n|\r/);
+  return lines
+    .map((line, index) => {
+      let text = line.replace(/\t/g, " ");
+      if (index > 0) text = text.replace(/^ +/, "");
+      if (index < lines.length - 1) text = text.replace(/ +$/, "");
+      return text;
+    })
+    .filter(Boolean)
+    .join(" ");
 }

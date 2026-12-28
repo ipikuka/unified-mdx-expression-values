@@ -3,8 +3,9 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 
 test("unified-mdx-expression-values", async function (t) {
-  await t.test("should expose one public API", async function () {
+  await t.test("should expose the public API", async function () {
     assert.deepEqual(Object.keys(await import("../src/index.js")).sort(), [
+      "remarkMdxResolveExpressions",
       "withExpressionValues",
     ]);
   });
